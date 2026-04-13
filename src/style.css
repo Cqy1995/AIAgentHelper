@@ -42,32 +42,57 @@ body {
   font-weight: 600;
 }
 
+.panel-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .panel-actions {
   margin-top: 12px;
   display: flex;
   justify-content: flex-end;
 }
 
+.agent-steps {
+  margin-top: 14px;
+}
+
 .error-box {
   margin-top: 12px;
 }
 
-.preview h3 {
-  margin: 0 0 8px;
-  font-size: 18px;
+.editor-title {
+  margin-bottom: 10px;
 }
 
-.content {
-  margin: 0;
-  line-height: 1.7;
-  white-space: pre-wrap;
+.editor-content {
+  margin-bottom: 10px;
 }
 
 .tags {
-  margin-top: 12px;
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.tag-suggestions {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.json-raw {
+  margin: 0;
+  background: #111827;
+  color: #e5e7eb;
+  border-radius: 8px;
+  padding: 12px;
+  overflow-x: auto;
+  font-size: 12px;
 }
 
 .history-list {

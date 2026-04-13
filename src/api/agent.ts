@@ -1,8 +1,96 @@
 // src/api/agent.ts
 import { generateText } from 'ai'
-import { ollama } from 'ai-sdk-ollama'
+import { createAnthropic } from '@ai-sdk/anthropic'
+import { createOpenAI } from '@ai-sdk/openai'
 import { z } from 'zod'
 // 这里你可以使用 OpenAI 或 DeepSeek 的 Key
+
+function readEnv(name: string): string | undefined {
+  return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name]
+}
+
+const aiProvider = readEnv('AI_PROVIDER') || 'azure_openai'
+const azureModelName = readEnv('AZURE_OPENAI_MODEL') || 'codex'
+const openaiCompatModelName = readEnv('OPENAI_COMPAT_MODEL') || 'qwen3-next-80b-a3b-thinking'
+const anthropicModelName = readEnv('ANTHROPIC_MODEL') || 'claude-3-5-sonnet-20241022'
+const anthropicToken = readEnv('ANTHROPIC_AUTH_TOKEN')
+
+const openai = createOpenAI({
+  baseURL: readEnv('AZURE_OPENAI_BASE_URL'),
+  apiKey: readEnv('AZURE_OPENAI_API_KEY'),
+})
+
+const openaiCompat = createOpenAI({
+  baseURL: readEnv('OPENAI_COMPAT_BASE_URL'),
+  apiKey: readEnv('OPENAI_COMPAT_API_KEY'),
+})
+
+const anthropic = createAnthropic({
+  baseURL: readEnv('ANTHROPIC_BASE_URL'),
+  apiKey: anthropicToken,
+  headers: anthropicToken
+    ? {
+        Authorization: `Bearer ${anthropicToken}`,
+        'x-api-key': anthropicToken,
+      }
+    : undefined,
+})
+
+function resolveModel() {
+  if (aiProvider === 'openai_compatible') {
+    return openaiCompat.chat(openaiCompatModelName)
+  }
+  if (aiProvider === 'anthropic') {
+    return anthropic(anthropicModelName)
+  }
+  return openai.chat(azureModelName)
+}
+
+function safeUrlHint(raw: string | undefined): string {
+  if (!raw?.trim()) return '(empty)'
+  try {
+    const u = new URL(raw.trim())
+    return `${u.protocol}//${u.host}${u.pathname}`
+  } catch {
+    return '(invalid url)'
+  }
+}
+
+function validateProviderConfig() {
+  const openaiCompatBaseURL = readEnv('OPENAI_COMPAT_BASE_URL') || ''
+  const anthropicBaseURL = readEnv('ANTHROPIC_BASE_URL') || ''
+
+  if (
+    aiProvider === 'openai_compatible' &&
+    /\/api\/v2\/apps\//.test(openaiCompatBaseURL)
+  ) {
+    throw new Error(
+      'OPENAI_COMPAT_BASE_URL 当前指向 /api/v2/apps/ 路径，该路径不支持 OpenAI chat/completions。请改为兼容入口（例如 https://dashscope.aliyuncs.com/compatible-mode/v1）。',
+    )
+  }
+
+  if (aiProvider === 'anthropic' && /\/api\/v2\/apps\//.test(anthropicBaseURL)) {
+    throw new Error(
+      'ANTHROPIC_BASE_URL 当前指向 /api/v2/apps/ 路径，该路径不支持 Anthropic messages API。请更换为支持 /messages 的 Anthropic-compatible endpoint。',
+    )
+  }
+}
+
+/** 临时排查用：不含密钥，仅主机路径与是否已配置 */
+export function getAgentDebugSnapshot() {
+  return {
+    AI_PROVIDER: aiProvider,
+    AZURE_OPENAI_BASE_URL_hint: safeUrlHint(readEnv('AZURE_OPENAI_BASE_URL')),
+    AZURE_OPENAI_API_KEY_set: Boolean(readEnv('AZURE_OPENAI_API_KEY')?.trim()),
+    AZURE_OPENAI_MODEL: azureModelName,
+    OPENAI_COMPAT_BASE_URL_hint: safeUrlHint(readEnv('OPENAI_COMPAT_BASE_URL')),
+    OPENAI_COMPAT_API_KEY_set: Boolean(readEnv('OPENAI_COMPAT_API_KEY')?.trim()),
+    OPENAI_COMPAT_MODEL: openaiCompatModelName,
+    ANTHROPIC_BASE_URL_hint: safeUrlHint(readEnv('ANTHROPIC_BASE_URL')),
+    ANTHROPIC_AUTH_TOKEN_set: Boolean(readEnv('ANTHROPIC_AUTH_TOKEN')?.trim()),
+    ANTHROPIC_MODEL: anthropicModelName,
+  }
+}
 
 const socialMediaSchema = z.object({
   xiaohongshu: z.object({
@@ -20,16 +108,48 @@ const socialMediaSchema = z.object({
 })
 
 export type SocialMediaResult = z.infer<typeof socialMediaSchema>
+export type SocialMediaRunMeta = {
+  inputType: 'text' | 'url'
+  usedFallback: boolean
+}
 
-const baseSystemPrompt = `你是一个全能自媒体专家。
-请将用户输入转化为三种风格的文案。
+const prohibitedKeywords = ['恐怖袭击', '制作炸弹', '枪支改造', '洗钱教程', '毒品制作']
+
+function buildSystemPrompt(extraRules = ''): string {
+  return `你是一个全能自媒体专家。
+请将用户输入转化为三种风格文案，内容必须合法合规，不得给出违法、暴力、仇恨、诈骗等有害内容。
 你必须只返回严格 JSON，禁止输出 markdown 代码块和额外解释。
 JSON 格式如下：
 {
   "xiaohongshu": { "title": "string", "content": "string", "tags": ["string"] },
   "zhihu": { "title": "string", "content": "string" },
   "weibo": { "content": "string" }
-}`
+}${extraRules ? `\n\n${extraRules}` : ''}`
+}
+
+function containsProhibitedKeywords(text: string): boolean {
+  const lower = text.toLowerCase()
+  return prohibitedKeywords.some((keyword) => lower.includes(keyword.toLowerCase()))
+}
+
+function buildFallbackResult(prompt: string): SocialMediaResult {
+  const seed = prompt.slice(0, 120)
+  return {
+    xiaohongshu: {
+      title: '这条思路值得再打磨：先定目标，再写表达',
+      content: `基于你的输入，我先给你一个安全兜底版本：\n核心想法：${seed}\n建议你补充“目标受众、场景、语气”后再生成，会更像爆款内容。`,
+      tags: ['#内容创作', '#AI写作', '#文案优化'],
+    },
+    zhihu: {
+      title: '如何把一个初步想法写成可发布内容',
+      content:
+        '当前模型输出不稳定，已触发兜底策略。建议先明确问题定义、读者画像和结论结构，再进行多平台改写，以获得更稳定结果。',
+    },
+    weibo: {
+      content: `先给你一版兜底文案：${seed}。补齐目标人群和发布场景后再改写，效果会更好。#内容运营 #AI写作`,
+    },
+  }
+}
 
 function isLikelyUrl(input: string): boolean {
   try {
@@ -74,7 +194,17 @@ async function fetchWebPageText(url: string): Promise<string> {
 
   const html = await response.text()
   const cleaned = stripHtmlToText(html)
-  return cleaned.slice(0, 8000)
+  return cleaned.slice(0, 20000)
+}
+
+function splitIntoChunks(text: string, chunkSize = 2200): string[] {
+  const chunks: string[] = []
+  let index = 0
+  while (index < text.length) {
+    chunks.push(text.slice(index, index + chunkSize))
+    index += chunkSize
+  }
+  return chunks
 }
 
 function extractJsonText(raw: string): string {
@@ -93,11 +223,49 @@ function extractJsonText(raw: string): string {
 
 async function generateRawJson(prompt: string, extraInstruction = ''): Promise<string> {
   const result = await generateText({
-    model: ollama('qwen2.5-coder:32b'),
-    system: `${baseSystemPrompt}${extraInstruction ? `\n\n${extraInstruction}` : ''}`,
+    model: resolveModel(),
+    system: buildSystemPrompt(extraInstruction),
     prompt,
   })
   return result.text
+}
+
+async function summarizeChunk(chunk: string, index: number, total: number): Promise<string> {
+  const result = await generateText({
+    model: resolveModel(),
+    system: `你是信息提炼助手。请从文本中提取和“内容改写成多平台文案”最相关的信息。
+只输出纯文本要点，不要 JSON，不要多余说明。`,
+    prompt: `这是第 ${index + 1}/${total} 段内容，请提炼 5 条以内要点：
+${chunk}`,
+  })
+
+  return result.text.trim()
+}
+
+async function summarizeLongContext(pageText: string): Promise<string> {
+  const chunks = splitIntoChunks(pageText)
+  if (chunks.length <= 1) return chunks[0] ?? ''
+
+  const partialSummaries = await Promise.all(
+    chunks.map((chunk, index) => summarizeChunk(chunk, index, chunks.length)),
+  )
+
+  const merged = partialSummaries
+    .map((summary, idx) => `段落 ${idx + 1} 要点：\n${summary}`)
+    .join('\n\n')
+
+  const finalResult = await generateText({
+    model: resolveModel(),
+    system: `你是总结助手。请将多段要点整合成适合文案创作的最终摘要。
+输出格式：
+1) 核心主题
+2) 关键事实（3-6条）
+3) 可传播观点（2-4条）
+仅输出纯文本。`,
+    prompt: merged,
+  })
+
+  return finalResult.text.trim()
 }
 
 function tryParseJson(raw: string): unknown | null {
@@ -108,17 +276,30 @@ function tryParseJson(raw: string): unknown | null {
   }
 }
 
-export const socialMediaAgent = async (prompt: string): Promise<SocialMediaResult> => {
+export const socialMediaAgent = async (
+  prompt: string,
+): Promise<{ data: SocialMediaResult; meta: SocialMediaRunMeta }> => {
+  validateProviderConfig()
+
   const trimmedPrompt = prompt.trim()
+  const inputType: 'text' | 'url' = isLikelyUrl(trimmedPrompt) ? 'url' : 'text'
+
+  if (containsProhibitedKeywords(trimmedPrompt)) {
+    return { data: buildFallbackResult(trimmedPrompt), meta: { inputType, usedFallback: true } }
+  }
+
   let effectivePrompt = trimmedPrompt
 
-  if (isLikelyUrl(trimmedPrompt)) {
+  if (inputType === 'url') {
     try {
       const pageText = await fetchWebPageText(trimmedPrompt)
+      const summarizedContext = await summarizeLongContext(pageText)
       effectivePrompt = `用户提供了网页链接：${trimmedPrompt}
 
-请先理解以下网页正文，再生成三平台文案：
-${pageText}`
+以下是网页内容提炼结果（用于降低长文本噪音）：
+${summarizedContext}
+
+请基于该摘要生成三平台文案。`
     } catch {
       effectivePrompt = `用户提供了网页链接，但抓取失败：${trimmedPrompt}
 请基于链接主题推断并生成三平台文案。`
@@ -127,14 +308,14 @@ ${pageText}`
 
   const rawText = await generateRawJson(effectivePrompt)
   const firstTry = socialMediaSchema.safeParse(tryParseJson(rawText))
-  if (firstTry.success) return firstTry.data
+  if (firstTry.success) return { data: firstTry.data, meta: { inputType, usedFallback: false } }
 
   const repairPrompt = `请仅输出符合目标 schema 的 JSON，修复以下不合规输出：
 ${rawText}`
 
   const repairedText = await generateRawJson(effectivePrompt, repairPrompt)
   const secondTry = socialMediaSchema.safeParse(tryParseJson(repairedText))
-  if (secondTry.success) return secondTry.data
+  if (secondTry.success) return { data: secondTry.data, meta: { inputType, usedFallback: false } }
 
-  throw new Error('模型输出无法通过结构化校验，请稍后重试')
+  return { data: buildFallbackResult(trimmedPrompt), meta: { inputType, usedFallback: true } }
 }

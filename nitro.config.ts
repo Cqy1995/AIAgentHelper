@@ -4,7 +4,7 @@ export default defineNitroConfig({
   compatibilityDate: '2026-04-10',
   srcDir: 'server',
   devServer: {
-    port: 3001,
+    port: 3000,
   },
   routeRules: {
     '/api/**': {
