@@ -3,6 +3,7 @@ import { generateText } from 'ai'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { z } from 'zod'
+import { resolvePromptTemplate } from './prompt-templates'
 // 这里你可以使用 OpenAI 或 DeepSeek 的 Key
 
 function readEnv(name: string): string | undefined {
@@ -14,6 +15,8 @@ const azureModelName = readEnv('AZURE_OPENAI_MODEL') || 'codex'
 const openaiCompatModelName = readEnv('OPENAI_COMPAT_MODEL') || 'qwen3-next-80b-a3b-thinking'
 const anthropicModelName = readEnv('ANTHROPIC_MODEL') || 'claude-3-5-sonnet-20241022'
 const anthropicToken = readEnv('ANTHROPIC_AUTH_TOKEN')
+const promptVersion = readEnv('PROMPT_VERSION') || 'v1'
+const promptTemplate = resolvePromptTemplate(promptVersion)
 
 const openai = createOpenAI({
   baseURL: readEnv('AZURE_OPENAI_BASE_URL'),
@@ -46,6 +49,11 @@ function resolveModel() {
   return openai.chat(azureModelName)
 }
 
+export function resolveStreamingModel() {
+  validateProviderConfig()
+  return resolveModel()
+}
+
 function safeUrlHint(raw: string | undefined): string {
   if (!raw?.trim()) return '(empty)'
   try {
@@ -57,29 +65,53 @@ function safeUrlHint(raw: string | undefined): string {
 }
 
 function validateProviderConfig() {
+  const issues = getProviderConfigIssues()
+  if (issues.length > 0) {
+    throw new Error(issues[0])
+  }
+}
+
+export function getProviderConfigIssues(): string[] {
+  const issues: string[] = []
   const openaiCompatBaseURL = readEnv('OPENAI_COMPAT_BASE_URL') || ''
   const anthropicBaseURL = readEnv('ANTHROPIC_BASE_URL') || ''
 
-  if (
-    aiProvider === 'openai_compatible' &&
-    /\/api\/v2\/apps\//.test(openaiCompatBaseURL)
-  ) {
-    throw new Error(
-      'OPENAI_COMPAT_BASE_URL 当前指向 /api/v2/apps/ 路径，该路径不支持 OpenAI chat/completions。请改为兼容入口（例如 https://dashscope.aliyuncs.com/compatible-mode/v1）。',
-    )
+  if (aiProvider === 'azure_openai') {
+    if (!readEnv('AZURE_OPENAI_BASE_URL')?.trim()) issues.push('缺少 AZURE_OPENAI_BASE_URL')
+    if (!readEnv('AZURE_OPENAI_API_KEY')?.trim()) issues.push('缺少 AZURE_OPENAI_API_KEY')
+    if (!azureModelName.trim()) issues.push('缺少 AZURE_OPENAI_MODEL')
   }
 
-  if (aiProvider === 'anthropic' && /\/api\/v2\/apps\//.test(anthropicBaseURL)) {
-    throw new Error(
-      'ANTHROPIC_BASE_URL 当前指向 /api/v2/apps/ 路径，该路径不支持 Anthropic messages API。请更换为支持 /messages 的 Anthropic-compatible endpoint。',
-    )
+  if (aiProvider === 'openai_compatible') {
+    if (!readEnv('OPENAI_COMPAT_BASE_URL')?.trim()) issues.push('缺少 OPENAI_COMPAT_BASE_URL')
+    if (!readEnv('OPENAI_COMPAT_API_KEY')?.trim()) issues.push('缺少 OPENAI_COMPAT_API_KEY')
+    if (!openaiCompatModelName.trim()) issues.push('缺少 OPENAI_COMPAT_MODEL')
+    if (/\/api\/v2\/apps\//.test(openaiCompatBaseURL)) {
+      issues.push(
+        'OPENAI_COMPAT_BASE_URL 当前指向 /api/v2/apps/ 路径，该路径不支持 OpenAI chat/completions。请改为兼容入口（例如 https://dashscope.aliyuncs.com/compatible-mode/v1）。',
+      )
+    }
   }
+
+  if (aiProvider === 'anthropic') {
+    if (!readEnv('ANTHROPIC_BASE_URL')?.trim()) issues.push('缺少 ANTHROPIC_BASE_URL')
+    if (!readEnv('ANTHROPIC_AUTH_TOKEN')?.trim()) issues.push('缺少 ANTHROPIC_AUTH_TOKEN')
+    if (!anthropicModelName.trim()) issues.push('缺少 ANTHROPIC_MODEL')
+    if (/\/api\/v2\/apps\//.test(anthropicBaseURL)) {
+      issues.push(
+        'ANTHROPIC_BASE_URL 当前指向 /api/v2/apps/ 路径，该路径不支持 Anthropic messages API。请更换为支持 /messages 的 Anthropic-compatible endpoint。',
+      )
+    }
+  }
+
+  return issues
 }
 
 /** 临时排查用：不含密钥，仅主机路径与是否已配置 */
 export function getAgentDebugSnapshot() {
   return {
     AI_PROVIDER: aiProvider,
+    PROMPT_VERSION: promptTemplate.version,
     AZURE_OPENAI_BASE_URL_hint: safeUrlHint(readEnv('AZURE_OPENAI_BASE_URL')),
     AZURE_OPENAI_API_KEY_set: Boolean(readEnv('AZURE_OPENAI_API_KEY')?.trim()),
     AZURE_OPENAI_MODEL: azureModelName,
@@ -89,6 +121,16 @@ export function getAgentDebugSnapshot() {
     ANTHROPIC_BASE_URL_hint: safeUrlHint(readEnv('ANTHROPIC_BASE_URL')),
     ANTHROPIC_AUTH_TOKEN_set: Boolean(readEnv('ANTHROPIC_AUTH_TOKEN')?.trim()),
     ANTHROPIC_MODEL: anthropicModelName,
+  }
+}
+
+export function getAgentHealthSnapshot() {
+  const issues = getProviderConfigIssues()
+  return {
+    ok: issues.length === 0,
+    provider: aiProvider,
+    issues,
+    config: getAgentDebugSnapshot(),
   }
 }
 
@@ -111,20 +153,17 @@ export type SocialMediaResult = z.infer<typeof socialMediaSchema>
 export type SocialMediaRunMeta = {
   inputType: 'text' | 'url'
   usedFallback: boolean
+  promptVersion: string
 }
 
 const prohibitedKeywords = ['恐怖袭击', '制作炸弹', '枪支改造', '洗钱教程', '毒品制作']
 
 function buildSystemPrompt(extraRules = ''): string {
-  return `你是一个全能自媒体专家。
-请将用户输入转化为三种风格文案，内容必须合法合规，不得给出违法、暴力、仇恨、诈骗等有害内容。
-你必须只返回严格 JSON，禁止输出 markdown 代码块和额外解释。
-JSON 格式如下：
-{
-  "xiaohongshu": { "title": "string", "content": "string", "tags": ["string"] },
-  "zhihu": { "title": "string", "content": "string" },
-  "weibo": { "content": "string" }
-}${extraRules ? `\n\n${extraRules}` : ''}`
+  return `${promptTemplate.systemPrompt}${extraRules ? `\n\n${extraRules}` : ''}`
+}
+
+export function getStreamingSystemPrompt() {
+  return buildSystemPrompt()
 }
 
 function containsProhibitedKeywords(text: string): boolean {
@@ -285,7 +324,10 @@ export const socialMediaAgent = async (
   const inputType: 'text' | 'url' = isLikelyUrl(trimmedPrompt) ? 'url' : 'text'
 
   if (containsProhibitedKeywords(trimmedPrompt)) {
-    return { data: buildFallbackResult(trimmedPrompt), meta: { inputType, usedFallback: true } }
+    return {
+      data: buildFallbackResult(trimmedPrompt),
+      meta: { inputType, usedFallback: true, promptVersion: promptTemplate.version },
+    }
   }
 
   let effectivePrompt = trimmedPrompt
@@ -308,14 +350,27 @@ ${summarizedContext}
 
   const rawText = await generateRawJson(effectivePrompt)
   const firstTry = socialMediaSchema.safeParse(tryParseJson(rawText))
-  if (firstTry.success) return { data: firstTry.data, meta: { inputType, usedFallback: false } }
+  if (firstTry.success) {
+    return {
+      data: firstTry.data,
+      meta: { inputType, usedFallback: false, promptVersion: promptTemplate.version },
+    }
+  }
 
   const repairPrompt = `请仅输出符合目标 schema 的 JSON，修复以下不合规输出：
 ${rawText}`
 
   const repairedText = await generateRawJson(effectivePrompt, repairPrompt)
   const secondTry = socialMediaSchema.safeParse(tryParseJson(repairedText))
-  if (secondTry.success) return { data: secondTry.data, meta: { inputType, usedFallback: false } }
+  if (secondTry.success) {
+    return {
+      data: secondTry.data,
+      meta: { inputType, usedFallback: false, promptVersion: promptTemplate.version },
+    }
+  }
 
-  return { data: buildFallbackResult(trimmedPrompt), meta: { inputType, usedFallback: true } }
+  return {
+    data: buildFallbackResult(trimmedPrompt),
+    meta: { inputType, usedFallback: true, promptVersion: promptTemplate.version },
+  }
 }

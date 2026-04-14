@@ -35,6 +35,7 @@ cp .env.example .env
 可配置项：
 
 - `AI_PROVIDER`：`azure_openai` / `openai_compatible` / `anthropic`
+- `PROMPT_VERSION`：`v1` / `v2`
 - `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_API_KEY` / `AZURE_OPENAI_MODEL`
 - `OPENAI_COMPAT_BASE_URL` / `OPENAI_COMPAT_API_KEY` / `OPENAI_COMPAT_MODEL`
 - `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL`
@@ -94,9 +95,15 @@ node .output/server/index.mjs
 
 ## API
 
+- `GET /api/health`
+  - 返回当前 provider 配置健康状态（`ok/issues`）与安全配置快照（不含密钥）
+- `GET /api/prompts`
+  - 返回当前可用的 Prompt 模板版本列表（用于 A/B 对比）
+- `POST /api/chat`
+  - Vercel AI SDK UI 流式聊天接口，供前端 `useChat`/`Chat` 使用
 - `POST /api/generate`
   - body: `{ "prompt": "你的想法或URL" }`
-  - response: `{ "data": { ... }, "meta": { "inputType": "text|url", "usedFallback": boolean } }`
+  - response: `{ "data": { ... }, "meta": { "inputType": "text|url", "usedFallback": boolean, "promptVersion": "v1|v2" } }`
 
 ## 常见问题排查
 

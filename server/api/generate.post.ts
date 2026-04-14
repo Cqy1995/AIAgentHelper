@@ -52,6 +52,7 @@ export default defineEventHandler(async (event) => {
       inputLength: prompt.length,
       inputType: result.meta.inputType,
       usedFallback: result.meta.usedFallback,
+      promptVersion: result.meta.promptVersion,
     })
     return result
   } catch (error) {

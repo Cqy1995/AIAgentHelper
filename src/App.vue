@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Chat } from '@ai-sdk/vue'
 import { computed, ref } from 'vue'
 
 type PlatformKey = 'xiaohongshu' | 'zhihu' | 'weibo'
@@ -52,6 +53,9 @@ const history = ref([
   { id: 1, title: 'AI 学习计划灵感', time: '今天 14:20' },
   { id: 2, title: '知乎长文改写', time: '今天 11:05' },
 ])
+
+const chatInput = ref('')
+const streamingChat = new Chat({})
 
 const stepList = computed(() => [
   {
@@ -161,6 +165,14 @@ const generateDraft = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const sendStreamingMessage = (event: Event) => {
+  event.preventDefault()
+  const text = chatInput.value.trim()
+  if (!text) return
+  streamingChat.sendMessage({ text })
+  chatInput.value = ''
 }
 </script>
 
@@ -275,6 +287,32 @@ const generateDraft = async () => {
     <el-card shadow="never" class="panel json-panel">
       <template #header><div class="panel-title">结构化 JSON 快照</div></template>
       <pre>{{ jsonPreview }}</pre>
+    </el-card>
+
+    <el-card shadow="never" class="panel">
+      <template #header><div class="panel-title">Streaming Chat（useChat 核心能力）</div></template>
+
+      <div class="chat-box">
+        <div
+          v-for="(m, index) in streamingChat.messages"
+          :key="m.id ? m.id : index"
+          class="chat-message"
+        >
+          <div class="chat-role">{{ m.role === 'user' ? '你' : 'AI' }}</div>
+          <div
+            v-for="(part, pIndex) in m.parts"
+            :key="`${m.id || index}-${part.type}-${pIndex}`"
+            class="chat-part"
+          >
+            <span v-if="part.type === 'text'">{{ part.text }}</span>
+          </div>
+        </div>
+      </div>
+
+      <form class="chat-form" @submit="sendStreamingMessage">
+        <el-input v-model="chatInput" placeholder="输入问题，观察流式打字机效果..." />
+        <el-button type="primary" native-type="submit">发送</el-button>
+      </form>
     </el-card>
   </div>
 </template>
